@@ -32,7 +32,13 @@ See [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md) for the full contract.
 - `list_budgets` — summarized budgets.
 - `list_categories` — summarized categories.
 - `list_tags` — summarized tags.
+- `list_bills` — summarized bills/subscriptions.
+- `list_subscriptions` — summarized recurring transactions/subscriptions.
+- `list_piggy_banks` — summarized piggy banks.
+- `list_rules` — summarized rules.
+- `list_attachments` — summarized attachment metadata; no binary download/upload.
 - `basic_summary` — Firefly `/summary/basic` date-range summary.
+- `preview_update_transaction` — dry-run-only transaction update target and payload preview; no HTTP write.
 
 ### Guarded write tools
 
@@ -68,7 +74,11 @@ The smoke command forces mock mode, uses synthetic data only, and does not need 
 
 ## Live MCP configuration
 
-Create a Firefly III Personal Access Token in Firefly, store it in a local `0600` file outside this repo, then configure your MCP client. Example Hermes config:
+Create a Firefly III Personal Access Token in Firefly, store it in a local `0600` file outside this repo, then configure your MCP client.
+
+See [`docs/CLIENTS.md`](docs/CLIENTS.md) for Claude Desktop, Cursor, VS Code extension, Cline/Roo Code, generic stdio, installed-package, mock-mode, and write-capable examples.
+
+Example Hermes config:
 
 ```yaml
 mcp_servers:
@@ -79,8 +89,8 @@ mcp_servers:
       - firefly_mcp
     env:
       PYTHONPATH: /path/to/firefly-iii-mcp/src
-      FIREFLY_BASE_URL: http://127.0.0.1:8082
-      FIREFLY_PAT_FILE: /path/to/local/firefly_pat_file
+      FIREFLY_BASE_URL: https://firefly.example.test
+      FIREFLY_PAT_FILE: /path/to/firefly-token
 ```
 
 Optional write-capable config. Even with this env var, each write tool still requires `confirm_write: true`:
@@ -94,8 +104,8 @@ mcp_servers:
       - firefly_mcp
     env:
       PYTHONPATH: /path/to/firefly-iii-mcp/src
-      FIREFLY_BASE_URL: http://127.0.0.1:8082
-      FIREFLY_PAT_FILE: /path/to/local/firefly_pat_file
+      FIREFLY_BASE_URL: https://firefly.example.test
+      FIREFLY_PAT_FILE: /path/to/firefly-token
       FIREFLY_MCP_ENABLE_WRITES: "1"
 ```
 
@@ -114,6 +124,7 @@ If this MCP causes problems in a live client configuration:
 ## Development and review pipeline
 
 - Development workflow: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)
+- MCP client configuration examples: [`docs/CLIENTS.md`](docs/CLIENTS.md)
 - Security/audit model: [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md)
 - Audit checklist: [`docs/AUDIT_CHECKLIST.md`](docs/AUDIT_CHECKLIST.md)
 - Review pipeline: [`docs/REVIEW_PIPELINE.md`](docs/REVIEW_PIPELINE.md)

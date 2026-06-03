@@ -1,9 +1,12 @@
 import os
 import unittest
 
+import httpx
+
 from firefly_mcp import server
 from firefly_mcp.server import (
     FireflyClient,
+    RetryPolicy,
     Settings,
     create_budget,
     create_budget_limit,
@@ -13,7 +16,13 @@ from firefly_mcp.server import (
     delete_transaction,
     get_account,
     get_transaction,
+    list_attachments,
+    list_bills,
+    list_piggy_banks,
+    list_rules,
+    list_subscriptions,
     list_transactions,
+    preview_update_transaction,
     run_smoke,
     update_transaction,
 )
@@ -28,6 +37,9 @@ class FireflyMcpTests(unittest.IsolatedAsyncioTestCase):
             "FIREFLY_PAT_FILE",
             "FIREFLY_MCP_MOCK",
             "FIREFLY_MCP_ENABLE_WRITES",
+            "FIREFLY_TIMEOUT_SECONDS",
+            "FIREFLY_RETRY_ATTEMPTS",
+            "FIREFLY_RETRY_BACKOFF_SECONDS",
         ):
             os.environ.pop(key, None)
 
@@ -214,6 +226,98 @@ class FireflyMcpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(result["write_performed"])
                 self.assertEqual(result["method"], method)
                 self.assertEqual(result["path"], path)
+
+    async def test_safe_roadmap_read_tools_are_exposed(self):
+        tools = await server.mcp.list_tools()
+        names = {tool.name for tool in tools}
+        self.assertIn("preview_update_transaction", names)
+        for name in (
+            "list_bills",
+            "list_subscriptions",
+            "list_piggy_banks",
+            "list_rules",
+            "list_attachments",
+        ):
+            with self.subTest(tool=name):
+                self.assertIn(name, names)
+
+    async def test_mock_roadmap_read_tools_return_summarized_collections(self):
+        os.environ["FIREFLY_MCP_MOCK"] = "1"
+        cases = [
+            await list_bills(limit=2),
+            await list_subscriptions(limit=2),
+            await list_piggy_banks(limit=2),
+            await list_rules(limit=2),
+            await list_attachments(limit=2),
+        ]
+        for result in cases:
+            with self.subTest(result=result):
+                self.assertIn("items", result)
+                self.assertIn("meta", result)
+                self.assertIn("links", result)
+
+    async def test_preview_update_transaction_is_dry_run_only(self):
+        result = await preview_update_transaction(
+            transaction_group_id="99",
+            transaction_type="withdrawal",
+            date="2026-06-03",
+            description="Preview only",
+            amount="12.34",
+            category_name="Food & Drink",
+        )
+        self.assertTrue(result["dry_run"])
+        self.assertFalse(result["write_performed"])
+        self.assertFalse(result["write_simulated"])
+        self.assertEqual(result["method"], "PUT")
+        self.assertEqual(result["path"], "transactions/99")
+        self.assertEqual(result["payload"]["transactions"][0]["description"], "Preview only")
+
+    async def test_get_retries_transient_read_failures(self):
+        calls = {"count": 0}
+
+        def handler(request):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return httpx.Response(503, json={"message": "retry me"})
+            return httpx.Response(200, json={"data": [{"id": "1", "type": "accounts"}]})
+
+        async def no_sleep(_delay):
+            return None
+
+        client = FireflyClient(
+            Settings(base_url="https://firefly.example.test", pat="dummy-test-token", mock=False),
+            transport=httpx.MockTransport(handler),
+            retry_policy=RetryPolicy(attempts=2, backoff_seconds=0),
+            retry_sleep=no_sleep,
+        )
+        result = await client.get("accounts")
+        self.assertEqual(calls["count"], 2)
+        self.assertEqual(result["data"][0]["id"], "1")
+
+    async def test_writes_do_not_retry_transient_failures(self):
+        calls = {"count": 0}
+
+        def handler(request):
+            calls["count"] += 1
+            return httpx.Response(503, json={"message": "do not retry writes"})
+
+        async def no_sleep(_delay):
+            return None
+
+        client = FireflyClient(
+            Settings(
+                base_url="https://firefly.example.test",
+                pat="dummy-test-token",
+                mock=False,
+                enable_writes=True,
+            ),
+            transport=httpx.MockTransport(handler),
+            retry_policy=RetryPolicy(attempts=3, backoff_seconds=0),
+            retry_sleep=no_sleep,
+        )
+        with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+            await client.post("categories", {"name": "No retry"}, confirm_write=True)
+        self.assertEqual(calls["count"], 1)
 
 
 if __name__ == "__main__":
