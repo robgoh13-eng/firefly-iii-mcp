@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "firefly-iii-mcp"
+version = "0.1.0"
+description = "Guarded Model Context Protocol server for Firefly III"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+  { name = "Hermes Firefly MCP contributors" }
+]
+keywords = ["firefly-iii", "mcp", "model-context-protocol", "finance", "ledger"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Office/Business :: Financial",
+]
+dependencies = [
+  "mcp>=1.0.0",
+  "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "build>=1.2",
+  "pytest>=8.0",
+  "ruff>=0.7.0",
+]
+
+[project.scripts]
+firefly-iii-mcp = "firefly_mcp.server:main"
+firefly-mcp = "firefly_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/robgoh13-eng/firefly-iii-mcp"
+Issues = "https://github.com/robgoh13-eng/firefly-iii-mcp/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/firefly_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]

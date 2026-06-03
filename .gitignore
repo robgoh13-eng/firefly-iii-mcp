@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+.venv/
+venv/
+
+# Secrets / local runtime config
+.env
+.env.*
+*.local
+*token*
+*secret*
+*credential*
+*.pem
+*.key
+
+# Runtime/install artifacts
+firefly-mcp-access-token.local
+config.yaml
+runtime.json
+*.sqlite
+*.db
+*.log
+
+# OS/editor
+.DS_Store
+.idea/
+.vscode/

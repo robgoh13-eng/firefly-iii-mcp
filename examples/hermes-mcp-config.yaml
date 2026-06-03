@@ -1,0 +1,16 @@
+# Example only. Replace paths with your local install paths.
+# Store the Firefly PAT in a chmod 0600 file outside this repository.
+
+mcp_servers:
+  firefly:
+    command: python3
+    args:
+      - -m
+      - firefly_mcp
+    env:
+      PYTHONPATH: /path/to/firefly-iii-mcp/src
+      FIREFLY_BASE_URL: http://127.0.0.1:8082
+      FIREFLY_PAT_FILE: /path/to/local/firefly_pat_file
+      # Uncomment only when you want guarded local-ledger correction tools available.
+      # Each live write still requires confirm_write=True on the tool call.
+      # FIREFLY_MCP_ENABLE_WRITES: "1"
