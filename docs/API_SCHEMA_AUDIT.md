@@ -31,6 +31,15 @@ The server currently exposes summarized read tools plus a narrow allow-listed wr
 | `list_piggy_banks` | `GET /piggy-banks` | Query: `limit`, `page` | Covered as summarized read-only list; mock-tested |
 | `list_rules` | `GET /rules` | Query: `limit`, `page` | Covered as summarized read-only list; mock-tested |
 | `list_attachments` | `GET /attachments` | Query: `limit`, `page` | Covered as summarized read-only list; download/upload/binary handling intentionally not exposed |
+| `search_transactions` | `GET /search/transactions` | Query: `query`, `limit`, `page` | Covered as summarized read-only search; query length and pagination bounded; mock-tested |
+| `autocomplete_firefly` | `GET /autocomplete/{kind}` | Path kind allow-list; query: `query`, `limit` | Covered as summarized read-only autocomplete for OpenAPI 6.5.5 documented kinds; mock-tested |
+| `get_configuration` | `GET /configuration` | No parameters | Covered as summarized read-only configuration; mock-tested; configuration writes not exposed |
+| `list_currencies` | `GET /currencies` | Query: `limit`, `page` | Covered as summarized read-only currency list; mock-tested; currency writes not exposed |
+| `get_primary_currency` | `GET /currencies/primary` | No parameters | Covered as summarized read-only primary currency; mock-tested |
+| `chart_account_overview` | `GET /chart/account/overview` | Query: `start`, `end`, optional allow-listed `period`, optional allow-listed `preselected` | Covered as bounded date-range chart summary; mock-tested |
+| `chart_budget_overview` | `GET /chart/budget/overview` | Query: `start`, `end` | Covered as bounded date-range chart summary; mock-tested |
+| `chart_category_overview` | `GET /chart/category/overview` | Query: `start`, `end` | Covered as bounded date-range chart summary; mock-tested |
+| `insight_total` | `GET /insight/{expense,income,transfer}/total` | Path insight type allow-list; query: `start`, `end`, optional `accounts[]` safe IDs | Covered as bounded date-range total insight summary; mock-tested |
 | `basic_summary` | `GET /summary/basic` | Query: `start`, `end`, `currency_code` | Covered as raw API response |
 | `create_transaction` | `POST /transactions` | Body: `{transactions: [split]}` with type/date/description/amount/source/destination/category/budget/tags/external_id/notes | Guarded write tool; mock-tested only |
 | `update_transaction` | `PUT /transactions/{id}` | Body: `{transactions: [partial split]}` | Guarded write tool; mock-tested only; update schema uncertain |
@@ -137,22 +146,22 @@ Audit concerns: these surfaces can automate ledger changes. Writes should be tre
 
 ### Reports, summaries, charts, insights, search, and autocomplete
 
-Current coverage includes only `GET /summary/basic`. Remaining read-oriented surfaces likely include:
+Current coverage includes `GET /summary/basic`, `GET /search/transactions`, allow-listed `GET /autocomplete/{kind}`, `GET /chart/account/overview`, `GET /chart/budget/overview`, `GET /chart/category/overview`, and `GET /insight/{expense,income,transfer}/total`. Remaining read-oriented surfaces likely include:
 
 - Additional summary/report endpoints.
-- Chart endpoints.
-- Insight endpoints.
-- Search endpoints.
-- Autocomplete endpoints for accounts, bills/subscriptions, budgets, categories, currencies, object groups, piggy banks, recurrences, rules, tags, and transactions.
+- More chart endpoints and schema-specific chart fixture variants.
+- More insight endpoints beyond total expense/income/transfer.
+- Additional search endpoints if documented beyond transaction search.
+- Additional autocomplete kinds only after OpenAPI validation and result minimization review.
 
-Audit concerns: these are the safest next read-only expansion candidates, but query parameters and result minimization still need schema validation. Search/autocomplete may reveal broad ledger metadata, so summaries should remain bounded.
+Audit concerns: these are comparatively safe read-only surfaces, but query parameters and result minimization still need live/schema validation. Search/autocomplete may reveal broad ledger metadata, so summaries should remain bounded.
 
 ### Currencies and exchange rates
 
-No current MCP coverage. Likely endpoints include:
+Current coverage includes `GET /currencies` and `GET /currencies/primary` as summarized read-only tools. Remaining endpoints likely include:
 
-- Currency list/create/get/update/delete by code.
-- Enable/disable/make-primary operations and primary currency read.
+- Currency create/get/update/delete by code.
+- Enable/disable/make-primary operations and additional primary-currency diagnostics.
 - Currency-scoped lists of accounts, budgets, bills, budget limits, recurrences, rules, and transactions.
 - Exchange rate CRUD by ID, currency pair, and date; bulk exchange-rate storage.
 
@@ -160,9 +169,9 @@ Audit concerns: currency writes can affect interpretation of ledger amounts and 
 
 ### Configuration, preferences, users, user groups, and administration
 
-No current MCP coverage. Likely surfaces include:
+Current coverage includes `GET /configuration` as a summarized read-only tool. Remaining likely surfaces include:
 
-- `GET /configuration` and `GET /configuration/{name}`.
+- `GET /configuration/{name}`.
 - Preferences list/create/get/update.
 - User and user-group/financial-administration endpoints.
 - Data export and data destruction endpoints.
@@ -216,12 +225,10 @@ No current MCP coverage. Likely endpoints include object-group CRUD and related 
 
 ### Lower-risk read-only candidates
 
-- Configuration read/version/capability diagnostics.
-- Additional summaries, charts, and insights with bounded date ranges.
-- Autocomplete/search tools with small limits and summarized output.
-- Read-only currencies and primary currency.
-- Bill/subscription, piggy-bank, and recurrence list/get summaries.
-- Budget limit list/get summaries.
+- Additional summaries/reports beyond the currently covered basic summary, chart overviews, and total insights.
+- Schema-variant fixtures for current search/autocomplete/configuration/currency/chart/insight tools.
+- Bill/subscription, piggy-bank, recurrence, and budget-limit get/detail summaries.
+- Currency-scoped resource list summaries and read-only exchange-rate summaries after schema review.
 
 ### Medium-risk reads requiring data minimization
 

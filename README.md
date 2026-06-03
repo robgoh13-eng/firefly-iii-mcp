@@ -37,6 +37,12 @@ See [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md) for the full contract.
 - `list_piggy_banks` — summarized piggy banks.
 - `list_rules` — summarized rules.
 - `list_attachments` — summarized attachment metadata; no binary download/upload.
+- `search_transactions` — bounded `/search/transactions` summaries.
+- `autocomplete_firefly` — allow-listed `/autocomplete/{kind}` lookups for Firefly object kinds.
+- `get_configuration` — read-only configuration values summarized without secrets.
+- `list_currencies` / `get_primary_currency` — summarized currency metadata.
+- `chart_account_overview` / `chart_budget_overview` / `chart_category_overview` — bounded date-range chart summaries.
+- `insight_total` — bounded date-range total insights for expense, income, or transfer.
 - `basic_summary` — Firefly `/summary/basic` date-range summary.
 - `preview_update_transaction` — dry-run-only transaction update target and payload preview; no HTTP write.
 
