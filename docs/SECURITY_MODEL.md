@@ -20,10 +20,10 @@ Use one of:
 
 Read tools should:
 
-- bound pagination;
+- bound pagination, valid ordered date ranges up to 366 days, and search/autocomplete query sizes;
 - summarize Firefly resources;
-- avoid raw transaction dumps in logs or docs;
-- validate user-provided dates, IDs, and limits before API calls.
+- avoid raw transaction dumps, binary attachment payloads, raw export URLs, upload/download URLs, or sensitive configuration values in logs or docs;
+- validate user-provided dates, IDs, endpoint-kinds, insight types, and limits before API calls.
 
 ## Write tools
 

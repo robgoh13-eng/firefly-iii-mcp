@@ -14,6 +14,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from mcp.server.fastmcp import FastMCP
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SAFE_PATH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+MAX_REPORT_RANGE_DAYS = 366
 TRUE_VALUES = {"1", "true", "yes", "on"}
 SAFE_RETRY_METHODS = {"GET"}
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -35,6 +37,43 @@ ALLOWED_WRITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("POST", re.compile(r"^budgets$")),
     ("POST", re.compile(r"^budgets/[^/]+/limits$")),
 )
+AUTOCOMPLETE_KINDS = {
+    "accounts",
+    "bills",
+    "budgets",
+    "categories",
+    "currencies",
+    "currencies-with-code",
+    "object-groups",
+    "piggy-banks",
+    "piggy-banks-with-balance",
+    "recurring",
+    "rule-groups",
+    "rules",
+    "subscriptions",
+    "tags",
+    "transaction-types",
+    "transactions",
+    "transactions-with-id",
+}
+ACCOUNT_CHART_PERIODS = {
+    "1d": "1D",
+    "1w": "1W",
+    "1m": "1M",
+    "3m": "3M",
+    "6m": "6M",
+    "1y": "1Y",
+}
+ACCOUNT_CHART_PRESELECTED = {
+    "empty": "empty",
+    "all": "all",
+    "asset": "assets",
+    "assets": "assets",
+    "liability": "liabilities",
+    "liabilities": "liabilities",
+}
+INSIGHT_TYPES = {"expense", "income", "transfer"}
+SENSITIVE_CONFIG_KEY_RE = re.compile(r"(secret|token|password|credential|api[_-]?key)", re.I)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -446,13 +485,42 @@ def _require_date(value: str | None, name: str) -> str | None:
         return None
     if not DATE_RE.match(value):
         raise ValueError(f"{name} must be YYYY-MM-DD")
+    try:
+        date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a valid YYYY-MM-DD date") from exc
     return value
+
+
+def _require_bounded_date_range(
+    start: str,
+    end: str,
+    *,
+    maximum_days: int = MAX_REPORT_RANGE_DAYS,
+) -> tuple[str, str]:
+    start_text = _require_date(start, "start") or start
+    end_text = _require_date(end, "end") or end
+    start_date = date.fromisoformat(start_text)
+    end_date = date.fromisoformat(end_text)
+    if start_date > end_date:
+        raise ValueError("start must be on or before end")
+    span_days = (end_date - start_date).days + 1
+    if span_days > maximum_days:
+        raise ValueError(f"date range must be {maximum_days} days or fewer")
+    return start_text, end_text
 
 
 def _require_text(value: str, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} is required")
     return value.strip()
+
+
+def _require_bounded_text(value: str, name: str, *, maximum: int = 200) -> str:
+    text = _require_text(value, name)
+    if len(text) > maximum:
+        raise ValueError(f"{name} must be {maximum} characters or fewer")
+    return text
 
 
 def _require_path_id(value: str, name: str) -> str:
@@ -482,6 +550,13 @@ def _require_choice(value: str, name: str, allowed: set[str]) -> str:
     if text not in allowed:
         raise ValueError(f"{name} must be one of: {', '.join(sorted(allowed))}")
     return text
+
+
+def _require_mapped_choice(value: str, name: str, allowed: dict[str, str]) -> str:
+    text = _require_text(value, name).lower()
+    if text not in allowed:
+        raise ValueError(f"{name} must be one of: {', '.join(sorted(allowed))}")
+    return allowed[text]
 
 
 def _bounded_int(value: int, name: str, minimum: int, maximum: int) -> int:
@@ -529,6 +604,13 @@ def _resource_summary(resource: dict[str, Any]) -> dict[str, Any]:
         "order",
         "strict",
         "stop_processing",
+        "code",
+        "symbol",
+        "decimal_places",
+        "enabled",
+        "default",
+        "is_primary",
+        "native",
     ):
         if key in attrs:
             fields[key] = attrs[key]
@@ -582,6 +664,139 @@ def _summarize_collection(raw: dict[str, Any], item_kind: str) -> dict[str, Any]
     return CollectionSummary(
         items=items, meta=raw.get("meta", {}), links=raw.get("links", {})
     ).to_dict()
+
+
+def _summarize_currency(resource: dict[str, Any]) -> dict[str, Any]:
+    attrs = resource.get("attributes", {})
+    summary = {"id": resource.get("id"), "type": resource.get("type")}
+    for key in (
+        "code",
+        "name",
+        "symbol",
+        "decimal_places",
+        "enabled",
+        "default",
+        "is_primary",
+        "native",
+    ):
+        if key in attrs:
+            summary[key] = attrs[key]
+    return summary
+
+
+def _summarize_currencies(raw: dict[str, Any]) -> dict[str, Any]:
+    return CollectionSummary(
+        items=[_summarize_currency(item) for item in raw.get("data", [])],
+        meta=raw.get("meta", {}),
+        links=raw.get("links", {}),
+    ).to_dict()
+
+
+def _safe_autocomplete_item(item: Any) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        return {"name": str(item)}
+    attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else item
+    result: dict[str, Any] = {}
+    for key in (
+        "id",
+        "name",
+        "title",
+        "label",
+        "value",
+        "code",
+        "currency_code",
+        "symbol",
+        "type",
+        "transaction_journal_id",
+        "amount",
+        "current_amount",
+        "balance",
+    ):
+        value = item.get(key, attrs.get(key) if isinstance(attrs, dict) else None)
+        if value not in (None, ""):
+            result[key] = value
+    return result
+
+
+def _summarize_autocomplete(raw: Any, kind: str, query: str) -> dict[str, Any]:
+    data = raw.get("data", raw) if isinstance(raw, dict) else raw
+    if isinstance(data, dict):
+        data = [data]
+    items = [_safe_autocomplete_item(item) for item in (data or [])]
+    return {"kind": kind, "query": query, "items": items[:100]}
+
+
+def _summarize_configuration(raw: dict[str, Any]) -> dict[str, Any]:
+    data = raw.get("data", [])
+    if isinstance(data, dict):
+        data = [data]
+    items = []
+    for item in data:
+        attrs = item.get("attributes", {}) if isinstance(item, dict) else {}
+        title = attrs.get("title")
+        value = attrs.get("value")
+        item_id = item.get("id") if isinstance(item, dict) else None
+        sensitivity_text = " ".join(str(part or "") for part in (item_id, title))
+        if SENSITIVE_CONFIG_KEY_RE.search(sensitivity_text):
+            value = "[REDACTED]"
+        items.append(
+            {
+                key: value
+                for key, value in {
+                    "id": item_id,
+                    "type": item.get("type") if isinstance(item, dict) else None,
+                    "title": title,
+                    "value": value,
+                }.items()
+                if value is not None
+            }
+        )
+    return {"items": items[:100]}
+
+
+def _summarize_chart(raw: dict[str, Any], chart_name: str) -> dict[str, Any]:
+    data = raw.get("data", raw)
+    series = []
+    if isinstance(data, dict):
+        iterable = data.items()
+        for label, values in iterable:
+            entries = values if isinstance(values, list) else [values]
+            series.append({"label": str(label), "entries": entries[:100]})
+    elif isinstance(data, list):
+        for item in data[:100]:
+            if not isinstance(item, dict):
+                series.append({"label": str(item), "entries": []})
+                continue
+            label = item.get("label") or item.get("name") or item.get("key") or item.get("title")
+            entries = item.get("entries") or item.get("data") or item.get("values") or []
+            if not isinstance(entries, list):
+                entries = [entries]
+            series.append({"label": label, "entries": entries[:100]})
+    return {"chart": chart_name, "series": series}
+
+
+def _summarize_insight_total(raw: dict[str, Any], insight_type: str) -> dict[str, Any]:
+    data = raw.get("data", [])
+    if isinstance(data, dict):
+        data = [data]
+    totals = []
+    for item in data[:100]:
+        attrs = item.get("attributes", item) if isinstance(item, dict) else {}
+        totals.append(
+            {
+                key: attrs[key]
+                for key in (
+                    "amount",
+                    "difference",
+                    "currency_code",
+                    "currency_symbol",
+                    "start",
+                    "end",
+                )
+                if isinstance(attrs, dict) and key in attrs
+            }
+        )
+    return {"insight": f"{insight_type}_total", "totals": totals}
 
 
 @mcp.tool()
@@ -747,6 +962,116 @@ async def basic_summary(
     )
     raw = await FireflyClient().get("summary/basic", request.params())
     return raw
+
+
+@mcp.tool()
+async def search_transactions(query: str, limit: int = 25, page: int = 1) -> dict[str, Any]:
+    """Search Firefly transactions with the read-only /search/transactions endpoint."""
+
+    query = _require_bounded_text(query, "query")
+    limit = _bounded_int(limit, "limit", 1, 100)
+    page = _bounded_int(page, "page", 1, 10_000)
+    raw = await FireflyClient().get(
+        "search/transactions", {"query": query, "limit": limit, "page": page}
+    )
+    summary = _summarize_collection(raw, "transactions")
+    summary.setdefault("meta", {})["query"] = query
+    return summary
+
+
+@mcp.tool()
+async def autocomplete_firefly(kind: str, query: str, limit: int = 10) -> dict[str, Any]:
+    """Autocomplete safe Firefly object kinds using the read-only /autocomplete/{kind} API."""
+
+    kind = _require_choice(kind, "kind", AUTOCOMPLETE_KINDS)
+    query = _require_bounded_text(query, "query")
+    limit = _bounded_int(limit, "limit", 1, 100)
+    raw = await FireflyClient().get(f"autocomplete/{kind}", {"query": query, "limit": limit})
+    return _summarize_autocomplete(raw, kind, query)
+
+
+@mcp.tool()
+async def get_configuration() -> dict[str, Any]:
+    """Fetch Firefly's read-only configuration values, summarized without secrets."""
+
+    raw = await FireflyClient().get("configuration")
+    return _summarize_configuration(raw)
+
+
+@mcp.tool()
+async def list_currencies(limit: int = 50, page: int = 1) -> dict[str, Any]:
+    """List Firefly currencies from the read-only /currencies endpoint."""
+
+    limit = _bounded_int(limit, "limit", 1, 100)
+    page = _bounded_int(page, "page", 1, 10_000)
+    raw = await FireflyClient().get("currencies", {"limit": limit, "page": page})
+    return _summarize_currencies(raw)
+
+
+@mcp.tool()
+async def get_primary_currency() -> dict[str, Any]:
+    """Fetch Firefly's primary currency from the read-only /currencies/primary endpoint."""
+
+    raw = await FireflyClient().get("currencies/primary")
+    return _summarize_currency(raw.get("data", {}))
+
+
+@mcp.tool()
+async def chart_account_overview(
+    start: str,
+    end: str,
+    period: str | None = None,
+    preselected: str | None = None,
+) -> dict[str, Any]:
+    """Fetch a bounded account overview chart for a date range."""
+
+    start, end = _require_bounded_date_range(start, end)
+    if period is not None:
+        period = _require_mapped_choice(period, "period", ACCOUNT_CHART_PERIODS)
+    if preselected is not None:
+        preselected = _require_mapped_choice(preselected, "preselected", ACCOUNT_CHART_PRESELECTED)
+    raw = await FireflyClient().get(
+        "chart/account/overview",
+        {"start": start, "end": end, "period": period, "preselected": preselected},
+    )
+    return _summarize_chart(raw, "account_overview")
+
+
+@mcp.tool()
+async def chart_budget_overview(start: str, end: str) -> dict[str, Any]:
+    """Fetch a bounded budget overview chart for a date range."""
+
+    start, end = _require_bounded_date_range(start, end)
+    raw = await FireflyClient().get("chart/budget/overview", {"start": start, "end": end})
+    return _summarize_chart(raw, "budget_overview")
+
+
+@mcp.tool()
+async def chart_category_overview(start: str, end: str) -> dict[str, Any]:
+    """Fetch a bounded category overview chart for a date range."""
+
+    start, end = _require_bounded_date_range(start, end)
+    raw = await FireflyClient().get("chart/category/overview", {"start": start, "end": end})
+    return _summarize_chart(raw, "category_overview")
+
+
+@mcp.tool()
+async def insight_total(
+    insight_type: str,
+    start: str,
+    end: str,
+    accounts: list[str] | None = None,
+) -> dict[str, Any]:
+    """Fetch read-only total insight values for expense, income, or transfer."""
+
+    insight_type = _require_choice(insight_type, "insight_type", INSIGHT_TYPES)
+    start, end = _require_bounded_date_range(start, end)
+    account_ids = [_require_path_id(account, "account_id") for account in (accounts or [])]
+    raw = await FireflyClient().get(
+        f"insight/{insight_type}/total",
+        {"start": start, "end": end, "accounts[]": account_ids or None},
+    )
+    return _summarize_insight_total(raw, insight_type)
 
 
 def _build_transaction_update_payload(
@@ -1155,6 +1480,130 @@ def mock_response(path: str, params: dict[str, Any]) -> dict[str, Any]:
                 {"id": "1", "type": "tags", "attributes": {"tag": "banksync-import-mock"}}
             ]
         }
+    if normalized == "search/transactions":
+        raw = mock_response("transactions", {**params, "type": params.get("type", "withdrawal")})
+        raw.setdefault("meta", {})["query"] = params.get("query")
+        return raw
+    if normalized.startswith("autocomplete/"):
+        kind = normalized.split("/", 1)[1]
+        fixtures: dict[str, list[dict[str, Any]]] = {
+            "accounts": [{"id": "1", "name": "Mock Everyday Account", "type": "asset"}],
+            "bills": [{"id": "1", "name": "Mock Internet Bill"}],
+            "budgets": [{"id": "1", "name": "Mock Food Budget"}],
+            "categories": [{"id": "1", "name": "Food & Drink"}],
+            "currencies": [{"id": "1", "name": "Australian Dollar", "code": "AUD"}],
+            "currencies-with-code": [{"id": "1", "name": "Australian Dollar", "code": "AUD"}],
+            "object-groups": [{"id": "1", "title": "Mock Object Group"}],
+            "piggy-banks": [{"id": "1", "name": "Mock Emergency Fund"}],
+            "piggy-banks-with-balance": [
+                {"id": "1", "name": "Mock Emergency Fund", "amount": "250.00"}
+            ],
+            "recurring": [{"id": "1", "name": "Mock Salary"}],
+            "rule-groups": [{"id": "1", "title": "Mock Rule Group"}],
+            "rules": [{"id": "1", "title": "Mock Categorize Cafe"}],
+            "subscriptions": [{"id": "1", "name": "Mock Streaming"}],
+            "tags": [{"id": "1", "tag": "banksync-import-mock", "name": "banksync-import-mock"}],
+            "transaction-types": [{"id": "withdrawal", "name": "withdrawal"}],
+            "transactions": [{"id": "99", "name": "Mock cafe purchase"}],
+            "transactions-with-id": [
+                {"id": "199", "name": "Mock cafe purchase", "transaction_journal_id": "199"}
+            ],
+        }
+        return {"data": fixtures.get(kind, [])}
+    if normalized == "configuration":
+        return {
+            "data": [
+                {
+                    "id": "configuration.is_demo_site",
+                    "type": "configuration",
+                    "attributes": {"title": "configuration.is_demo_site", "value": False},
+                },
+                {
+                    "id": "configuration.api_secret",
+                    "type": "configuration",
+                    "attributes": {"title": "configuration.api_secret", "value": "mock-secret-value"},
+                },
+            ]
+        }
+    if normalized == "currencies":
+        return {
+            "data": [
+                {
+                    "id": "1",
+                    "type": "currencies",
+                    "attributes": {
+                        "code": "AUD",
+                        "name": "Australian Dollar",
+                        "symbol": "A$",
+                        "decimal_places": 2,
+                        "enabled": True,
+                        "default": True,
+                    },
+                }
+            ],
+            "meta": _mock_page_meta(params),
+            "links": _mock_page_links("currencies", params),
+        }
+    if normalized == "currencies/primary":
+        return {
+            "data": {
+                "id": "1",
+                "type": "currencies",
+                "attributes": {
+                    "code": "AUD",
+                    "name": "Australian Dollar",
+                    "symbol": "A$",
+                    "decimal_places": 2,
+                    "enabled": True,
+                    "default": True,
+                    "is_primary": True,
+                },
+            }
+        }
+    if normalized == "chart/account/overview":
+        return {
+            "data": [
+                {
+                    "label": "Mock Everyday Account",
+                    "entries": [{"date": params.get("end"), "value": "1234.56", "currency_code": "AUD"}],
+                }
+            ]
+        }
+    if normalized == "chart/budget/overview":
+        return {
+            "data": [
+                {
+                    "label": "Mock Food Budget",
+                    "entries": [{"date": params.get("end"), "spent": "12.34", "currency_code": "AUD"}],
+                }
+            ]
+        }
+    if normalized == "chart/category/overview":
+        return {
+            "data": [
+                {
+                    "label": "Food & Drink",
+                    "entries": [{"date": params.get("end"), "spent": "12.34", "currency_code": "AUD"}],
+                }
+            ]
+        }
+    if normalized in {
+        "insight/expense/total",
+        "insight/income/total",
+        "insight/transfer/total",
+    }:
+        amount = "12.34" if "expense" in normalized else "0.00"
+        return {
+            "data": [
+                {
+                    "amount": amount,
+                    "currency_code": "AUD",
+                    "currency_symbol": "A$",
+                    "start": params.get("start"),
+                    "end": params.get("end"),
+                }
+            ]
+        }
     if normalized == "summary/basic":
         return {
             "data": {
@@ -1225,6 +1674,17 @@ async def run_smoke() -> dict[str, Any]:
         "status": await firefly_status(),
         "accounts": await list_accounts(limit=2),
         "transactions": await list_transactions(start="2026-06-01", end="2026-06-30", limit=2),
+        "transaction_search": await search_transactions(query="cafe", limit=2),
+        "autocomplete_accounts": await autocomplete_firefly(kind="accounts", query="every", limit=2),
+        "configuration": await get_configuration(),
+        "currencies": await list_currencies(limit=2),
+        "primary_currency": await get_primary_currency(),
+        "account_chart": await chart_account_overview(
+            start="2026-06-01", end="2026-06-30", period="1m", preselected="all"
+        ),
+        "expense_insight": await insight_total(
+            insight_type="expense", start="2026-06-01", end="2026-06-30", accounts=["1"]
+        ),
         "summary": await basic_summary(start="2026-06-01", end="2026-06-30", currency_code="AUD"),
         "bills": await list_bills(limit=2),
         "update_preview": await preview_update_transaction(

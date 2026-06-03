@@ -8,6 +8,10 @@ from firefly_mcp.server import (
     FireflyClient,
     RetryPolicy,
     Settings,
+    autocomplete_firefly,
+    chart_account_overview,
+    chart_budget_overview,
+    chart_category_overview,
     create_budget,
     create_budget_limit,
     create_category,
@@ -15,15 +19,20 @@ from firefly_mcp.server import (
     create_transaction,
     delete_transaction,
     get_account,
+    get_configuration,
+    get_primary_currency,
     get_transaction,
+    insight_total,
     list_attachments,
     list_bills,
+    list_currencies,
     list_piggy_banks,
     list_rules,
     list_subscriptions,
     list_transactions,
     preview_update_transaction,
     run_smoke,
+    search_transactions,
     update_transaction,
 )
 
@@ -237,6 +246,15 @@ class FireflyMcpTests(unittest.IsolatedAsyncioTestCase):
             "list_piggy_banks",
             "list_rules",
             "list_attachments",
+            "search_transactions",
+            "autocomplete_firefly",
+            "get_configuration",
+            "list_currencies",
+            "get_primary_currency",
+            "chart_account_overview",
+            "chart_budget_overview",
+            "chart_category_overview",
+            "insight_total",
         ):
             with self.subTest(tool=name):
                 self.assertIn(name, names)
@@ -255,6 +273,69 @@ class FireflyMcpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("items", result)
                 self.assertIn("meta", result)
                 self.assertIn("links", result)
+
+    async def test_mock_search_autocomplete_configuration_currency_chart_and_insights(self):
+        os.environ["FIREFLY_MCP_MOCK"] = "1"
+
+        search = await search_transactions(query="cafe", limit=2)
+        self.assertEqual(search["items"][0]["transactions"][0]["description"], "Mock cafe purchase")
+        self.assertIn("query", search["meta"])
+
+        autocomplete = await autocomplete_firefly(kind="accounts", query="every", limit=2)
+        self.assertEqual(autocomplete["kind"], "accounts")
+        self.assertEqual(autocomplete["items"][0]["name"], "Mock Everyday Account")
+        self.assertNotIn("links", autocomplete["items"][0])
+
+        configuration = await get_configuration()
+        self.assertEqual(configuration["items"][0]["title"], "configuration.is_demo_site")
+        self.assertFalse(configuration["items"][0]["value"])
+        self.assertEqual(configuration["items"][1]["title"], "configuration.api_secret")
+        self.assertEqual(configuration["items"][1]["value"], "[REDACTED]")
+
+        currencies = await list_currencies(limit=2)
+        self.assertEqual(currencies["items"][0]["code"], "AUD")
+        primary_currency = await get_primary_currency()
+        self.assertEqual(primary_currency["code"], "AUD")
+
+        account_chart = await chart_account_overview(
+            start="2026-06-01", end="2026-06-30", period="1M", preselected="all"
+        )
+        budget_chart = await chart_budget_overview(start="2026-06-01", end="2026-06-30")
+        category_chart = await chart_category_overview(start="2026-06-01", end="2026-06-30")
+        self.assertEqual(account_chart["chart"], "account_overview")
+        self.assertEqual(budget_chart["series"][0]["label"], "Mock Food Budget")
+        self.assertEqual(category_chart["series"][0]["label"], "Food & Drink")
+
+        insight = await insight_total(
+            insight_type="expense", start="2026-06-01", end="2026-06-30", accounts=["1"]
+        )
+        self.assertEqual(insight["insight"], "expense_total")
+        self.assertEqual(insight["totals"][0]["currency_code"], "AUD")
+
+    async def test_new_read_tools_validate_bounds_and_allow_lists(self):
+        os.environ["FIREFLY_MCP_MOCK"] = "1"
+        with self.assertRaisesRegex(ValueError, "query is required"):
+            await search_transactions(query="")
+        with self.assertRaisesRegex(ValueError, "kind must be one of"):
+            await autocomplete_firefly(kind="../../transactions", query="bad")
+        with self.assertRaisesRegex(ValueError, "insight_type must be one of"):
+            await insight_total(insight_type="webhook", start="2026-06-01", end="2026-06-30")
+        with self.assertRaisesRegex(ValueError, "safe Firefly path ID"):
+            await insight_total(
+                insight_type="expense", start="2026-06-01", end="2026-06-30", accounts=["1/2"]
+            )
+        with self.assertRaisesRegex(ValueError, "period must be one of"):
+            await chart_account_overview(start="2026-06-01", end="2026-06-30", period="raw")
+        with self.assertRaisesRegex(ValueError, "start must be on or before end"):
+            await chart_budget_overview(start="2026-06-30", end="2026-06-01")
+        with self.assertRaisesRegex(ValueError, "date range must be 366 days or fewer"):
+            await insight_total(insight_type="expense", start="2025-01-01", end="2026-12-31")
+        with self.assertRaisesRegex(ValueError, "start must be a valid YYYY-MM-DD date"):
+            await chart_category_overview(start="2026-02-31", end="2026-03-01")
+        empty_chart = await chart_account_overview(
+            start="2026-06-01", end="2026-06-30", period="1M", preselected="empty"
+        )
+        self.assertEqual(empty_chart["chart"], "account_overview")
 
     async def test_preview_update_transaction_is_dry_run_only(self):
         result = await preview_update_transaction(
