@@ -9,8 +9,8 @@ mcp_servers:
       - firefly_mcp
     env:
       PYTHONPATH: /path/to/firefly-iii-mcp/src
-      FIREFLY_BASE_URL: http://127.0.0.1:8082
-      FIREFLY_PAT_FILE: /path/to/local/firefly_pat_file
+      FIREFLY_BASE_URL: https://firefly.example.test
+      FIREFLY_PAT_FILE: /path/to/firefly-token
       # Uncomment only when you want guarded local-ledger correction tools available.
       # Each live write still requires confirm_write=True on the tool call.
       # FIREFLY_MCP_ENABLE_WRITES: "1"

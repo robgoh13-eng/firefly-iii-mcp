@@ -2,23 +2,32 @@
 
 ## Current gaps
 
-- No typed Firefly response models yet; responses are summarized dictionaries.
-- No dedicated retry/backoff policy beyond httpx timeout handling.
-- Limited read coverage: no subscriptions, bills, rules, piggy banks, attachments, or full report surfaces.
+- No full typed Firefly response model layer yet; current code has typed summary/request helpers but not complete generated/OpenAPI models.
+- Retry/backoff is implemented for GET/read calls only; there is no broader idempotency policy, circuit breaker, or live retry validation.
+- Read coverage expanded to accounts, transactions, budgets, categories, tags, bills/subscriptions, piggy banks, rules, attachments, and basic summary, but still lacks full report/export surfaces.
 - Limited write coverage by design; each new write tool needs a separate safety review.
 - CI uses mock mode only and does not validate against a live Firefly instance.
 - No packaged release artifacts yet beyond source checkout and editable install.
 
 ## Near-term improvements
 
-1. Add typed request/response helpers for current summaries.
-2. Add richer read-only reporting tools for budgets, categories, tags, and subscriptions.
-3. Add more synthetic fixtures for pagination and API error handling.
-4. Add optional dry-run preview helpers for transaction updates.
-5. Add documentation for common MCP clients beyond Hermes.
+1. Replace/augment typed summary helpers with schema-validated models after OpenAPI audit.
+2. Add richer read-only reporting tools for budget/category/tag report snapshots and export metadata.
+3. Add more synthetic fixtures for schema variants and edge cases from the API schema audit.
+4. Expand dry-run preview helpers for other guarded write payloads before any live write expansion.
+
+## Recently addressed
+
+- Typed summary/request helpers now cover collection, resource, transaction group, basic-summary request, and transaction-update preview shapes.
+- GET/read calls now use a bounded retry/backoff policy for transient request failures and retryable HTTP status codes.
+- Read-only tools were added for bills, subscriptions/recurring transactions, piggy banks, rules, and attachments.
+- Mock fixtures now include pagination metadata/links and tests cover transient read retry plus no write retry.
+- `preview_update_transaction` provides a dry-run-only transaction update payload preview without an HTTP write.
+- Common MCP client documentation beyond Hermes is now covered in [`docs/CLIENTS.md`](CLIENTS.md).
 
 ## Audit backlog
 
+- Use `docs/API_SCHEMA_AUDIT.md` to drive the remaining Firefly endpoint/schema coverage audit.
 - Verify Firefly API payload schemas against the current Firefly III API docs.
 - Add contract tests for all write payload builders.
 - Add automated secret scanning in CI if a suitable action is approved.

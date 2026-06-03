@@ -24,6 +24,8 @@ from mcp.server.fastmcp import FastMCP
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SAFE_PATH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 TRUE_VALUES = {"1", "true", "yes", "on"}
+SAFE_RETRY_METHODS = {"GET"}
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 ALLOWED_WRITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("POST", re.compile(r"^transactions$")),
     ("PUT", re.compile(r"^transactions/[^/]+$")),
@@ -33,6 +35,26 @@ ALLOWED_WRITE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("POST", re.compile(r"^budgets$")),
     ("POST", re.compile(r"^budgets/[^/]+/limits$")),
 )
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, str(default))
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw = os.environ.get(name, str(default))
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    if value < minimum or value > maximum:
+        return default
+    return value
 
 
 @dataclass(frozen=True)
@@ -45,6 +67,8 @@ class Settings:
     mock: bool = False
     enable_writes: bool = False
     timeout_seconds: float = 20.0
+    retry_attempts: int = 3
+    retry_backoff_seconds: float = 0.25
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -55,18 +79,19 @@ class Settings:
         enable_writes = (
             os.environ.get("FIREFLY_MCP_ENABLE_WRITES", "").strip().lower() in TRUE_VALUES
         )
-        timeout_raw = os.environ.get("FIREFLY_TIMEOUT_SECONDS", str(cls.timeout_seconds))
-        try:
-            timeout = float(timeout_raw)
-        except ValueError:
-            timeout = cls.timeout_seconds
         return cls(
             base_url=base_url,
             pat=pat,
             pat_file=pat_file,
             mock=mock,
             enable_writes=enable_writes,
-            timeout_seconds=timeout,
+            timeout_seconds=_env_float("FIREFLY_TIMEOUT_SECONDS", cls.timeout_seconds),
+            retry_attempts=_env_int(
+                "FIREFLY_RETRY_ATTEMPTS", cls.retry_attempts, minimum=1, maximum=5
+            ),
+            retry_backoff_seconds=_env_float(
+                "FIREFLY_RETRY_BACKOFF_SECONDS", cls.retry_backoff_seconds
+            ),
         )
 
     def load_token(self) -> str | None:
@@ -101,17 +126,140 @@ class Settings:
             "write_confirmation_required": True,
             "write_enable_env_var": "FIREFLY_MCP_ENABLE_WRITES",
             "mock_writes_simulated": self.mock,
+            "retry_policy": {
+                "attempts": self.retry_attempts,
+                "backoff_seconds": self.retry_backoff_seconds,
+                "retry_methods": sorted(SAFE_RETRY_METHODS),
+                "retry_status_codes": sorted(RETRYABLE_STATUS_CODES),
+            },
             # Compatibility field: live mode is effectively read-only unless the
             # explicit write env var is enabled. Mock mode can simulate writes.
             "read_only": not self.mock and not self.enable_writes,
         }
 
 
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Small, explicit retry/backoff policy for transient read failures."""
+
+    attempts: int = 3
+    backoff_seconds: float = 0.25
+    status_codes: frozenset[int] = frozenset(RETRYABLE_STATUS_CODES)
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> RetryPolicy:
+        return cls(
+            attempts=max(1, settings.retry_attempts),
+            backoff_seconds=max(0.0, settings.retry_backoff_seconds),
+        )
+
+    def delay_for_attempt(self, attempt: int) -> float:
+        """Return exponential backoff for a 1-indexed failed attempt."""
+
+        return self.backoff_seconds * (2 ** max(0, attempt - 1))
+
+
+@dataclass(frozen=True)
+class ResourceSummary:
+    """Typed helper for summarized Firefly JSON:API resources."""
+
+    id: Any
+    resource_type: Any
+    fields: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        summary = {"id": self.id, "type": self.resource_type}
+        summary.update(self.fields)
+        return summary
+
+
+@dataclass(frozen=True)
+class TransactionSplitSummary:
+    """Typed helper for a summarized transaction split."""
+
+    fields: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self.fields)
+
+
+@dataclass(frozen=True)
+class TransactionGroupSummary:
+    """Typed helper for a summarized transaction group."""
+
+    id: Any
+    resource_type: Any
+    group_title: Any
+    transactions: list[TransactionSplitSummary]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": self.resource_type,
+            "group_title": self.group_title,
+            "transactions": [split.to_dict() for split in self.transactions],
+        }
+
+
+@dataclass(frozen=True)
+class CollectionSummary:
+    """Typed helper for a paginated Firefly collection summary."""
+
+    items: list[dict[str, Any]]
+    meta: dict[str, Any]
+    links: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"items": self.items, "meta": self.meta, "links": self.links}
+
+
+@dataclass(frozen=True)
+class BasicSummaryRequest:
+    """Typed request helper for Firefly's basic summary endpoint."""
+
+    start: str
+    end: str
+    currency_code: str | None = None
+
+    def params(self) -> dict[str, Any]:
+        return _clean_params(
+            {"start": self.start, "end": self.end, "currency_code": self.currency_code}
+        )
+
+
+@dataclass(frozen=True)
+class TransactionUpdatePreview:
+    """Typed dry-run response helper for transaction update payloads."""
+
+    transaction_group_id: str
+    payload: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "dry_run": True,
+            "write_performed": False,
+            "write_simulated": False,
+            "method": "PUT",
+            "path": f"transactions/{self.transaction_group_id}",
+            "payload": self.payload,
+        }
+
+
 class FireflyClient:
     """Minimal Firefly III API client with an allow-listed write surface."""
 
-    def __init__(self, settings: Settings | None = None):
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        retry_policy: RetryPolicy | None = None,
+        retry_sleep: Any | None = None,
+    ):
         self.settings = settings or Settings.from_env()
+        self.transport = transport
+        self.retry_policy = retry_policy or RetryPolicy.from_settings(self.settings)
+        self.retry_sleep = retry_sleep or asyncio.sleep
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Perform a GET request or return a mock response."""
@@ -200,23 +348,49 @@ class FireflyClient:
         }
         if method != "GET":
             headers["Content-Type"] = "application/json"
-        async with httpx.AsyncClient(timeout=self.settings.timeout_seconds) as client:
-            response = await client.request(
-                method,
-                url,
-                headers=headers,
-                params=params,
-                json=json_body if method != "GET" else None,
-            )
-        try:
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            raise RuntimeError(
-                f"Firefly III {method} {normalized!r} failed with HTTP {exc.response.status_code}"
-            ) from exc
-        if not response.content:
-            return {}
-        return response.json()
+        retry_policy = (
+            self.retry_policy
+            if method.upper() in SAFE_RETRY_METHODS
+            else RetryPolicy(attempts=1, backoff_seconds=0.0)
+        )
+        last_error: Exception | None = None
+        for attempt in range(1, retry_policy.attempts + 1):
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self.settings.timeout_seconds, transport=self.transport
+                ) as client:
+                    response = await client.request(
+                        method,
+                        url,
+                        headers=headers,
+                        params=params,
+                        json=json_body if method != "GET" else None,
+                    )
+            except httpx.RequestError as exc:
+                last_error = exc
+                if attempt >= retry_policy.attempts:
+                    break
+                await self.retry_sleep(retry_policy.delay_for_attempt(attempt))
+                continue
+
+            if response.status_code in retry_policy.status_codes and attempt < retry_policy.attempts:
+                await self.retry_sleep(retry_policy.delay_for_attempt(attempt))
+                continue
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise RuntimeError(
+                    f"Firefly III {method} {normalized!r} failed with HTTP "
+                    f"{exc.response.status_code}"
+                ) from exc
+            if not response.content:
+                return {}
+            return response.json()
+
+        raise RuntimeError(
+            f"Firefly III {method} {normalized!r} request failed after "
+            f"{retry_policy.attempts} attempt(s): {type(last_error).__name__}"
+        ) from last_error
 
 
 mcp = FastMCP(
@@ -318,9 +492,10 @@ def _bounded_int(value: int, name: str, minimum: int, maximum: int) -> int:
 
 def _resource_summary(resource: dict[str, Any]) -> dict[str, Any]:
     attrs = resource.get("attributes", {})
-    summary = {"id": resource.get("id"), "type": resource.get("type")}
+    fields: dict[str, Any] = {}
     for key in (
         "name",
+        "title",
         "tag",
         "type",
         "active",
@@ -329,19 +504,37 @@ def _resource_summary(resource: dict[str, Any]) -> dict[str, Any]:
         "current_balance",
         "current_balance_date",
         "amount",
+        "amount_min",
+        "amount_max",
         "spent",
         "earned",
         "date",
         "start",
         "end",
+        "end_date",
+        "extension_date",
         "description",
         "transaction_journal_id",
         "external_id",
         "notes",
+        "object_type",
+        "object_id",
+        "filename",
+        "mime",
+        "size",
+        "repeat_freq",
+        "skip",
+        "target_amount",
+        "percentage",
+        "order",
+        "strict",
+        "stop_processing",
     ):
         if key in attrs:
-            summary[key] = attrs[key]
-    return summary
+            fields[key] = attrs[key]
+    return ResourceSummary(
+        id=resource.get("id"), resource_type=resource.get("type"), fields=fields
+    ).to_dict()
 
 
 def _transaction_summary(resource: dict[str, Any]) -> dict[str, Any]:
@@ -349,33 +542,35 @@ def _transaction_summary(resource: dict[str, Any]) -> dict[str, Any]:
     txs = []
     for split in attrs.get("transactions", []) or []:
         txs.append(
-            {
-                key: split.get(key)
-                for key in (
-                    "transaction_journal_id",
-                    "type",
-                    "date",
-                    "description",
-                    "amount",
-                    "currency_code",
-                    "source_name",
-                    "source_id",
-                    "destination_name",
-                    "destination_id",
-                    "category_name",
-                    "budget_name",
-                    "external_id",
-                    "notes",
-                )
-                if key in split
-            }
+            TransactionSplitSummary(
+                {
+                    key: split.get(key)
+                    for key in (
+                        "transaction_journal_id",
+                        "type",
+                        "date",
+                        "description",
+                        "amount",
+                        "currency_code",
+                        "source_name",
+                        "source_id",
+                        "destination_name",
+                        "destination_id",
+                        "category_name",
+                        "budget_name",
+                        "external_id",
+                        "notes",
+                    )
+                    if key in split
+                }
+            )
         )
-    return {
-        "id": resource.get("id"),
-        "type": resource.get("type"),
-        "group_title": attrs.get("group_title"),
-        "transactions": txs,
-    }
+    return TransactionGroupSummary(
+        id=resource.get("id"),
+        resource_type=resource.get("type"),
+        group_title=attrs.get("group_title"),
+        transactions=txs,
+    ).to_dict()
 
 
 def _summarize_collection(raw: dict[str, Any], item_kind: str) -> dict[str, Any]:
@@ -384,7 +579,9 @@ def _summarize_collection(raw: dict[str, Any], item_kind: str) -> dict[str, Any]
         items = [_transaction_summary(item) for item in data]
     else:
         items = [_resource_summary(item) for item in data]
-    return {"items": items, "meta": raw.get("meta", {}), "links": raw.get("links", {})}
+    return CollectionSummary(
+        items=items, meta=raw.get("meta", {}), links=raw.get("links", {})
+    ).to_dict()
 
 
 @mcp.tool()
@@ -486,6 +683,56 @@ async def list_tags(limit: int = 50, page: int = 1) -> dict[str, Any]:
 
 
 @mcp.tool()
+async def list_bills(limit: int = 50, page: int = 1) -> dict[str, Any]:
+    """List Firefly bills, summarized from the read-only /bills collection."""
+
+    limit = _bounded_int(limit, "limit", 1, 100)
+    page = _bounded_int(page, "page", 1, 10_000)
+    raw = await FireflyClient().get("bills", {"limit": limit, "page": page})
+    return _summarize_collection(raw, "bills")
+
+
+@mcp.tool()
+async def list_subscriptions(limit: int = 50, page: int = 1) -> dict[str, Any]:
+    """List Firefly recurring transactions/subscriptions, summarized."""
+
+    limit = _bounded_int(limit, "limit", 1, 100)
+    page = _bounded_int(page, "page", 1, 10_000)
+    raw = await FireflyClient().get("recurring", {"limit": limit, "page": page})
+    return _summarize_collection(raw, "subscriptions")
+
+
+@mcp.tool()
+async def list_piggy_banks(limit: int = 50, page: int = 1) -> dict[str, Any]:
+    """List Firefly piggy banks, summarized from the read-only /piggy-banks collection."""
+
+    limit = _bounded_int(limit, "limit", 1, 100)
+    page = _bounded_int(page, "page", 1, 10_000)
+    raw = await FireflyClient().get("piggy-banks", {"limit": limit, "page": page})
+    return _summarize_collection(raw, "piggy_banks")
+
+
+@mcp.tool()
+async def list_rules(limit: int = 50, page: int = 1) -> dict[str, Any]:
+    """List Firefly rules, summarized from the read-only /rules collection."""
+
+    limit = _bounded_int(limit, "limit", 1, 100)
+    page = _bounded_int(page, "page", 1, 10_000)
+    raw = await FireflyClient().get("rules", {"limit": limit, "page": page})
+    return _summarize_collection(raw, "rules")
+
+
+@mcp.tool()
+async def list_attachments(limit: int = 50, page: int = 1) -> dict[str, Any]:
+    """List Firefly attachments, summarized from the read-only /attachments collection."""
+
+    limit = _bounded_int(limit, "limit", 1, 100)
+    page = _bounded_int(page, "page", 1, 10_000)
+    raw = await FireflyClient().get("attachments", {"limit": limit, "page": page})
+    return _summarize_collection(raw, "attachments")
+
+
+@mcp.tool()
 async def basic_summary(
     start: str,
     end: str,
@@ -493,13 +740,63 @@ async def basic_summary(
 ) -> dict[str, Any]:
     """Fetch Firefly's basic summary for a date range."""
 
-    start = _require_date(start, "start")
-    end = _require_date(end, "end")
-    raw = await FireflyClient().get(
-        "summary/basic",
-        {"start": start, "end": end, "currency_code": currency_code},
+    request = BasicSummaryRequest(
+        start=_require_date(start, "start") or start,
+        end=_require_date(end, "end") or end,
+        currency_code=currency_code,
     )
+    raw = await FireflyClient().get("summary/basic", request.params())
     return raw
+
+
+def _build_transaction_update_payload(
+    *,
+    transaction_journal_id: str | None = None,
+    transaction_type: str | None = None,
+    date: str | None = None,
+    description: str | None = None,
+    amount: str | None = None,
+    source_id: str | None = None,
+    destination_id: str | None = None,
+    source_name: str | None = None,
+    destination_name: str | None = None,
+    currency_code: str | None = None,
+    category_name: str | None = None,
+    budget_name: str | None = None,
+    tags: list[str] | None = None,
+    external_id: str | None = None,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    if transaction_type is not None:
+        transaction_type = _require_choice(
+            transaction_type, "transaction_type", {"withdrawal", "deposit", "transfer"}
+        )
+    if date is not None:
+        date = _require_date(date, "date")
+    if amount is not None:
+        amount = _require_amount_string(amount)
+    split = _clean_body(
+        {
+            "transaction_journal_id": transaction_journal_id,
+            "type": transaction_type,
+            "date": date,
+            "description": description.strip() if isinstance(description, str) else description,
+            "amount": amount,
+            "source_id": source_id,
+            "destination_id": destination_id,
+            "source_name": source_name,
+            "destination_name": destination_name,
+            "currency_code": currency_code,
+            "category_name": category_name,
+            "budget_name": budget_name,
+            "tags": tags,
+            "external_id": external_id,
+            "notes": notes,
+        }
+    )
+    if not split:
+        raise ValueError("at least one transaction field must be provided")
+    return {"transactions": [split]}
 
 
 @mcp.tool()
@@ -560,6 +857,48 @@ async def create_transaction(
 
 
 @mcp.tool()
+async def preview_update_transaction(
+    transaction_group_id: str,
+    transaction_journal_id: str | None = None,
+    transaction_type: str | None = None,
+    date: str | None = None,
+    description: str | None = None,
+    amount: str | None = None,
+    source_id: str | None = None,
+    destination_id: str | None = None,
+    source_name: str | None = None,
+    destination_name: str | None = None,
+    currency_code: str | None = None,
+    category_name: str | None = None,
+    budget_name: str | None = None,
+    tags: list[str] | None = None,
+    external_id: str | None = None,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Preview the /transactions/{id} update target and payload without any HTTP write."""
+
+    transaction_group_id = _require_path_id(transaction_group_id, "transaction_group_id")
+    payload = _build_transaction_update_payload(
+        transaction_journal_id=transaction_journal_id,
+        transaction_type=transaction_type,
+        date=date,
+        description=description,
+        amount=amount,
+        source_id=source_id,
+        destination_id=destination_id,
+        source_name=source_name,
+        destination_name=destination_name,
+        currency_code=currency_code,
+        category_name=category_name,
+        budget_name=budget_name,
+        tags=tags,
+        external_id=external_id,
+        notes=notes,
+    )
+    return TransactionUpdatePreview(transaction_group_id, payload).to_dict()
+
+
+@mcp.tool()
 async def update_transaction(
     transaction_group_id: str,
     transaction_journal_id: str | None = None,
@@ -582,38 +921,26 @@ async def update_transaction(
     """Update a Firefly transaction group through the named /transactions/{id} endpoint."""
 
     transaction_group_id = _require_path_id(transaction_group_id, "transaction_group_id")
-    if transaction_type is not None:
-        transaction_type = _require_choice(
-            transaction_type, "transaction_type", {"withdrawal", "deposit", "transfer"}
-        )
-    if date is not None:
-        date = _require_date(date, "date")
-    if amount is not None:
-        amount = _require_amount_string(amount)
-    split = _clean_body(
-        {
-            "transaction_journal_id": transaction_journal_id,
-            "type": transaction_type,
-            "date": date,
-            "description": description.strip() if isinstance(description, str) else description,
-            "amount": amount,
-            "source_id": source_id,
-            "destination_id": destination_id,
-            "source_name": source_name,
-            "destination_name": destination_name,
-            "currency_code": currency_code,
-            "category_name": category_name,
-            "budget_name": budget_name,
-            "tags": tags,
-            "external_id": external_id,
-            "notes": notes,
-        }
+    payload = _build_transaction_update_payload(
+        transaction_journal_id=transaction_journal_id,
+        transaction_type=transaction_type,
+        date=date,
+        description=description,
+        amount=amount,
+        source_id=source_id,
+        destination_id=destination_id,
+        source_name=source_name,
+        destination_name=destination_name,
+        currency_code=currency_code,
+        category_name=category_name,
+        budget_name=budget_name,
+        tags=tags,
+        external_id=external_id,
+        notes=notes,
     )
-    if not split:
-        raise ValueError("at least one transaction field must be provided")
     return await FireflyClient().put(
         f"transactions/{transaction_group_id}",
-        {"transactions": [split]},
+        payload,
         confirm_write=confirm_write,
     )
 
@@ -710,6 +1037,34 @@ async def create_budget_limit(
     )
 
 
+def _mock_page_meta(params: dict[str, Any], total: int = 1) -> dict[str, Any]:
+    limit = int(params.get("limit") or 50)
+    page = int(params.get("page") or 1)
+    pages = max(1, (total + limit - 1) // limit)
+    return {
+        "pagination": {
+            "total": total,
+            "count": min(limit, total),
+            "per_page": limit,
+            "current_page": page,
+            "total_pages": pages,
+        }
+    }
+
+
+def _mock_page_links(path: str, params: dict[str, Any], total: int = 1) -> dict[str, str | None]:
+    limit = int(params.get("limit") or 50)
+    page = int(params.get("page") or 1)
+    pages = max(1, (total + limit - 1) // limit)
+    return {
+        "self": f"/{path}?page={page}&limit={limit}",
+        "first": f"/{path}?page=1&limit={limit}",
+        "prev": f"/{path}?page={page - 1}&limit={limit}" if page > 1 else None,
+        "next": f"/{path}?page={page + 1}&limit={limit}" if page < pages else None,
+        "last": f"/{path}?page={pages}&limit={limit}",
+    }
+
+
 def mock_response(path: str, params: dict[str, Any]) -> dict[str, Any]:
     """Synthetic Firefly-like responses used by tests and smoke checks."""
 
@@ -730,7 +1085,8 @@ def mock_response(path: str, params: dict[str, Any]) -> dict[str, Any]:
                     },
                 }
             ],
-            "meta": {"pagination": {"total": 1, "count": 1, "per_page": params.get("limit", 50)}},
+            "meta": _mock_page_meta(params),
+            "links": _mock_page_links("accounts", params),
         }
     if normalized == "accounts/1":
         return {
@@ -772,7 +1128,8 @@ def mock_response(path: str, params: dict[str, Any]) -> dict[str, Any]:
                     },
                 }
             ],
-            "meta": {"pagination": {"total": 1, "count": 1, "per_page": params.get("limit", 25)}},
+            "meta": _mock_page_meta(params),
+            "links": _mock_page_links(normalized, params),
         }
     if normalized == "transactions/99":
         return mock_response("transactions", params)
@@ -869,6 +1226,10 @@ async def run_smoke() -> dict[str, Any]:
         "accounts": await list_accounts(limit=2),
         "transactions": await list_transactions(start="2026-06-01", end="2026-06-30", limit=2),
         "summary": await basic_summary(start="2026-06-01", end="2026-06-30", currency_code="AUD"),
+        "bills": await list_bills(limit=2),
+        "update_preview": await preview_update_transaction(
+            transaction_group_id="99", description="Previewed mock update"
+        ),
         "mock_write": await create_category(name="Mock Smoke Category"),
     }
 
