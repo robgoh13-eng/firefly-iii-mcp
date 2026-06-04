@@ -7,7 +7,7 @@
 - Read coverage expanded to accounts, transactions, budgets, categories, tags, bills/subscriptions, piggy banks, rules, attachments, search, autocomplete, configuration, currencies, charts, insights, and basic summary, but still lacks full report/export surfaces.
 - Limited write coverage by design; each new write tool needs a separate safety review.
 - CI uses mock mode only and does not validate against a live Firefly instance.
-- No packaged release artifacts yet beyond source checkout and editable install.
+- No tagged release or PyPI artifact yet. Users can install from the GitHub source repository with `pip`, `pipx`, or editable checkout.
 
 ## Near-term improvements
 

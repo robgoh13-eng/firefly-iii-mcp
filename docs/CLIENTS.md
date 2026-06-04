@@ -12,7 +12,7 @@ All examples below are placeholders. Replace paths and URLs for your own machine
 
 Use a token file instead of an inline token whenever possible:
 
-- `PYTHONPATH=/path/to/firefly-iii-mcp/src` when running from a source checkout;
+- `PYTHONPATH=/path/to/firefly-iii-mcp/src` only when running from a source checkout;
 - `FIREFLY_BASE_URL=https://firefly.example.test` for your Firefly III base URL;
 - `FIREFLY_PAT_FILE=/path/to/firefly-token` pointing to a local `0600` token file outside this repo.
 
@@ -128,7 +128,19 @@ If a client asks for individual fields rather than JSON, provide:
 
 ## Installed package variant
 
-After installing the package into the Python environment used by your client, you can omit `PYTHONPATH` and launch the console script:
+Install from the GitHub repository into the Python environment used by your MCP client:
+
+```bash
+pip install 'git+https://github.com/robgoh13-eng/firefly-iii-mcp.git'
+```
+
+Or use `pipx` for an isolated command-line install:
+
+```bash
+pipx install 'git+https://github.com/robgoh13-eng/firefly-iii-mcp.git'
+```
+
+After installing the package, you can omit `PYTHONPATH` and launch the console script:
 
 ```json
 {

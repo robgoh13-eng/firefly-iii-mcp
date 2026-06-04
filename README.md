@@ -58,6 +58,34 @@ All live write tools require `FIREFLY_MCP_ENABLE_WRITES=1` and `confirm_write=Tr
 - `create_budget`
 - `create_budget_limit`
 
+## Requirements
+
+- Python 3.11 or newer; CI currently tests 3.11 and 3.12.
+- A reachable Firefly III instance.
+- A Firefly III Personal Access Token stored outside this repository.
+
+## Install
+
+Until packaged release artifacts are published, install directly from the GitHub repository:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install 'git+https://github.com/robgoh13-eng/firefly-iii-mcp.git'
+```
+
+For an isolated command-line install, `pipx` is also suitable:
+
+```bash
+pipx install 'git+https://github.com/robgoh13-eng/firefly-iii-mcp.git'
+```
+
+After install, launch the MCP server with the console script:
+
+```bash
+firefly-iii-mcp --help
+```
+
 ## Install for local development
 
 ```bash
@@ -84,35 +112,39 @@ Create a Firefly III Personal Access Token in Firefly, store it in a local `0600
 
 See [`docs/CLIENTS.md`](docs/CLIENTS.md) for Claude Desktop, Cursor, VS Code extension, Cline/Roo Code, generic stdio, installed-package, mock-mode, and write-capable examples.
 
-Example Hermes config:
+Example installed-package config:
 
-```yaml
-mcp_servers:
-  firefly:
-    command: python3
-    args:
-      - -m
-      - firefly_mcp
-    env:
-      PYTHONPATH: /path/to/firefly-iii-mcp/src
-      FIREFLY_BASE_URL: https://firefly.example.test
-      FIREFLY_PAT_FILE: /path/to/firefly-token
+```json
+{
+  "mcpServers": {
+    "firefly": {
+      "command": "firefly-iii-mcp",
+      "args": [],
+      "env": {
+        "FIREFLY_BASE_URL": "https://firefly.example.test",
+        "FIREFLY_PAT_FILE": "/path/to/firefly-token"
+      }
+    }
+  }
+}
 ```
 
 Optional write-capable config. Even with this env var, each write tool still requires `confirm_write: true`:
 
-```yaml
-mcp_servers:
-  firefly:
-    command: python3
-    args:
-      - -m
-      - firefly_mcp
-    env:
-      PYTHONPATH: /path/to/firefly-iii-mcp/src
-      FIREFLY_BASE_URL: https://firefly.example.test
-      FIREFLY_PAT_FILE: /path/to/firefly-token
-      FIREFLY_MCP_ENABLE_WRITES: "1"
+```json
+{
+  "mcpServers": {
+    "firefly": {
+      "command": "firefly-iii-mcp",
+      "args": [],
+      "env": {
+        "FIREFLY_BASE_URL": "https://firefly.example.test",
+        "FIREFLY_PAT_FILE": "/path/to/firefly-token",
+        "FIREFLY_MCP_ENABLE_WRITES": "1"
+      }
+    }
+  }
+}
 ```
 
 ## Backout / rollback

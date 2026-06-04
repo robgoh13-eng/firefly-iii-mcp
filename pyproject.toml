@@ -40,6 +40,7 @@ firefly-mcp = "firefly_mcp.server:main"
 
 [project.urls]
 Homepage = "https://github.com/robgoh13-eng/firefly-iii-mcp"
+Repository = "https://github.com/robgoh13-eng/firefly-iii-mcp"
 Issues = "https://github.com/robgoh13-eng/firefly-iii-mcp/issues"
 
 [tool.hatch.build.targets.wheel]
