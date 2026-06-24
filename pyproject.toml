@@ -31,7 +31,7 @@ dependencies = [
 dev = [
   "build>=1.2",
   "pytest>=8.0",
-  "ruff>=0.7.0",
+  "ruff>=0.15.19",
 ]
 
 [project.scripts]
